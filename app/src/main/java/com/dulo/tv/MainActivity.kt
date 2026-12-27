@@ -783,8 +783,23 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
             // Leave fullscreen video first rather than navigating underneath it.
             customView != null -> exitFullscreen()
             binding.webview.canGoBack() -> {
-                Log.d(TAG, "back -> webView.goBack()")
-                binding.webview.goBack()
+                // Skip same-page #hash-only entries (e.g. clicking server tabs on
+                // take2flix.st) so Back returns to the actual previous screen.
+                val list = binding.webview.copyBackForwardList()
+                val curIdx = list.currentIndex
+                val curBase = (list.getItemAtIndex(curIdx)?.url ?: "").substringBefore('#')
+                var targetIdx = curIdx - 1
+                while (targetIdx > 0 && (list.getItemAtIndex(targetIdx)?.url ?: "").substringBefore('#') == curBase) {
+                    targetIdx--
+                }
+                val steps = targetIdx - curIdx
+                if (steps < 0 && binding.webview.canGoBackOrForward(steps)) {
+                    Log.d(TAG, "back -> webView.goBackOrForward($steps)")
+                    binding.webview.goBackOrForward(steps)
+                } else {
+                    Log.d(TAG, "back -> webView.goBack()")
+                    binding.webview.goBack()
+                }
             }
             // Not on the home screen yet: one more Back takes the user there...
             !isOnHome() -> goHome()

@@ -1054,7 +1054,10 @@
   window.__duloTvHandleBack = function () {
     var pframe = fullscreenPlayerFrame();
     var pst = frameStateFor(pframe);
-    if (pst && !pst.hidden && pframe && pframe.contentWindow) {
+    // Only let the embedded player swallow Back when the user is actively
+    // browsing its controls/menus. In seek mode (or on a stalled/black video),
+    // Back immediately exits cinema mode or navigates back to the previous screen.
+    if (pst && pst.mode === 'controls' && !pst.hidden && pframe && pframe.contentWindow) {
       pframe.contentWindow.postMessage({ duloTvKey: 'back' }, '*');
       return true;
     }
