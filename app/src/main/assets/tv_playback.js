@@ -116,11 +116,31 @@
     } catch (e) { /* ignore */ }
   }
 
+  function wakeControls() {
+    try {
+      if (window.__duloTvWakePlayerControls) window.__duloTvWakePlayerControls();
+    } catch (e) { /* ignore */ }
+  }
+
+  function findDuloPlayPauseButton(wantLabel) {
+    var sel = wantLabel
+      ? '.pl-root button[aria-label="' + wantLabel + '"], button[aria-label="' + wantLabel + '"]'
+      : '.pl-root button[aria-label="Pause"], .pl-root button[aria-label="Play"], button[aria-label="Pause"], button[aria-label="Play"]';
+    var btn = document.querySelector(sel);
+    if (!btn) return null;
+    var r = btn.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return null;
+    var st = window.getComputedStyle(btn);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return null;
+    return btn;
+  }
+
   function clickPreparePlay() {
+    if (!/\/watch\//i.test(location.pathname) && !activeVideo()) return;
     var nodes = document.querySelectorAll('button, [role="button"], a');
     nodes.forEach(function (el) {
       var t = (el.textContent || '').toLowerCase();
-      if (/prepar|loading|click to play|tap to play|play now/.test(t)) {
+      if (/click to play|tap to play/.test(t)) {
         try {
           el.click();
         } catch (e) { /* ignore */ }
@@ -214,9 +234,11 @@
 
   window.__duloTvSeek = function (direction) {
     var v = activeVideo();
-    if (!v) return false;
+    if (!v || v.readyState === 0) return false;
     var sign = direction === 'right' ? 1 : direction === 'left' ? -1 : 0;
     if (!sign) return false;
+
+    wakeControls();
 
     if (seekStreakDirection !== direction) seekStreak = 0;
     seekStreakDirection = direction;
@@ -229,7 +251,7 @@
 
     var amount = Math.min(SEEK_BASE_SECONDS * Math.pow(2, seekStreak - 1), SEEK_MAX_STEP_SECONDS);
     var duration = isFinite(v.duration) ? v.duration : Infinity;
-    var before = v.currentTime;
+    var before = isFinite(v.currentTime) ? v.currentTime : 0;
     v.currentTime = Math.max(0, Math.min(duration, before + sign * amount));
     log(
       'seek ' + direction + ' streak=' + seekStreak + ' amount=' + amount +
@@ -239,15 +261,74 @@
     return true;
   };
 
-  // Direct play/pause toggle against the <video> element itself, not
-  // "activate whatever happens to be focused" - the latter is unreliable as
-  // a play/pause control since focus may not be on the Play/Pause button at
-  // all (e.g. right after a seek, or after Up/Down moved it elsewhere).
+  // Toggle play/pause in sync with Dulo's own player controls: wake the HUD,
+  // click Dulo's Pause/Play button when visible so its React state and center
+  // indicator stay in sync, and fall back to video.play()/pause() if the
+  // button isn't rendered or didn't change playback state.
   window.__duloTvTogglePlayPause = function () {
+    wakeControls();
+    var v = activeVideo();
+    var btn = findDuloPlayPauseButton();
+    if (!v) {
+      if (btn) {
+        try { btn.click(); return true; } catch (e) { /* ignore */ }
+      }
+      return false;
+    }
+    var wasPaused = v.paused || v.ended;
+    if (btn) {
+      try {
+        btn.click();
+        setTimeout(function () {
+          if ((v.paused || v.ended) === wasPaused) {
+            if (wasPaused) {
+              v.play().catch(function () { /* needs gesture on some builds */ });
+            } else {
+              v.pause();
+            }
+          }
+          syncState();
+        }, 60);
+        return true;
+      } catch (e) { /* fall through to direct video control */ }
+    }
+    if (wasPaused) {
+      v.play().catch(function () { /* needs gesture on some builds */ });
+    } else {
+      v.pause();
+    }
+    syncState();
+    return true;
+  };
+
+  // Explicit play or pause for dedicated Fire TV remote MEDIA_PLAY / MEDIA_PAUSE keys.
+  window.__duloTvSetPlaying = function (shouldPlay) {
+    wakeControls();
     var v = activeVideo();
     if (!v) return false;
-    if (v.paused || v.ended) {
-      v.play().catch(function () { /* needs gesture on some builds */ });
+    var isPaused = v.paused || v.ended;
+    if (shouldPlay && !isPaused) return true;
+    if (!shouldPlay && isPaused) return true;
+    var btn = findDuloPlayPauseButton(shouldPlay ? 'Play' : 'Pause');
+    if (btn) {
+      try {
+        btn.click();
+        setTimeout(function () {
+          var stillSame = (v.paused || v.ended) === isPaused;
+          if (stillSame) {
+            if (shouldPlay) {
+              v.play().catch(function () { /* ignore */ });
+            } else {
+              v.pause();
+            }
+          }
+          syncState();
+        }, 60);
+        return true;
+      } catch (e) { /* fall through */ }
+    }
+    if (shouldPlay) {
+      v.play().catch(function () { /* ignore */ });
     } else {
       v.pause();
     }
