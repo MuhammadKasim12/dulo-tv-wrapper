@@ -216,7 +216,8 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
     private fun isTrustedHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
         val h = host.lowercase()
-        return TRUSTED_HOST_ALLOWLIST.any { h == it || h.endsWith(".$it") }
+        return TRUSTED_HOST_ALLOWLIST.any { h == it || h.endsWith(".$it") } ||
+            Regex("^take\\d+(flix|tv|movies)\\.[a-z0-9-]+$").matches(h)
     }
 
     /**

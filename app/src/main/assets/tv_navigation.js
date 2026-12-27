@@ -264,10 +264,15 @@
   // and shown in a fixed layer over the page (dulo.site's player dialog).
   function isFlixatHost() {
     var h = (location.hostname || '').toLowerCase();
-    return (
+    if (
       h === 'flixat9.org' || h.slice(-12) === '.flixat9.org' ||
-      h === 'take2flix.st' || h.slice(-13) === '.take2flix.st'
-    );
+      /^take\d+(flix|tv|movies)\./i.test(h)
+    ) return true;
+    // Generic fallback for any future FlixNetwork mirror domain on /watch/ pages.
+    if (/\/watch\/(movie|tv)\//i.test(location.pathname) && !isTrustedHost()) {
+      return !!document.querySelector('a[href*="flixnetwork" i], iframe[src^="http"]');
+    }
+    return false;
   }
 
   function isPlayerFrame(el) {
