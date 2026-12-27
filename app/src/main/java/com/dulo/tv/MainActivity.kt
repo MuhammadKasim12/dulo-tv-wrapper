@@ -49,7 +49,7 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
          * (tv_navigation.js's own player sync and auto-"See all" click are
          * separately gated on this same allowlist at runtime, via isTrustedHost().)
          */
-        private val TRUSTED_HOST_ALLOWLIST = setOf("dulo.foo", "dulo.mov", "dulo.sx")
+        private val TRUSTED_HOST_ALLOWLIST = setOf("dulo.foo", "dulo.mov", "dulo.sx", "flixat9.org", "take2flix.st")
 
         /** OS auto-repeat events before a held Up/Down counts as "hold" (~0.5 s). */
         private const val HOLD_REPEATS = 8

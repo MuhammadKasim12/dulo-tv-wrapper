@@ -23,7 +23,7 @@
 
   var SEE_ALL = /see\s*all|view\s*all|show\s*all|\bmore\b/i;
   var SKIP_LINK = /^skip\s*(to\s*)?(the\s*)?(main\s*)?(content|navigation|nav)\b/i;
-  var TRUSTED_HOSTS = ['dulo.foo', 'dulo.mov', 'dulo.sx'];
+  var TRUSTED_HOSTS = ['dulo.foo', 'dulo.mov', 'dulo.sx', 'flixat9.org', 'take2flix.st'];
   var currentFocus = null;
   var currentVisualFocusEl = null;
   var focusRingEl = null;
@@ -217,6 +217,7 @@
       'a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="switch"], [role="tab"], input, select, textarea, [tabindex], iframe';
     var nodes = Array.prototype.slice.call(root.querySelectorAll(sel));
     var out = [];
+    var seen = new Set();
     nodes.forEach(function (el) {
       if (el.disabled) return;
       if (el.tagName === 'IFRAME' && !isPlayerFrame(el)) return;
@@ -229,8 +230,26 @@
         !NATURALLY_INTERACTIVE_TAGS.test(el.tagName) &&
         !el.getAttribute('role')
       ) return;
+      seen.add(el);
       out.push(el);
     });
+    // Also pick up clickable PLAY NOW / Watch overlays implemented as plain
+    // <div>s with cursor:pointer (found live on take2flix.st / flixat9.org).
+    if (isFlixatHost() && !scopeRoot) {
+      var divs = root.querySelectorAll('div, span');
+      for (var i = 0; i < divs.length; i++) {
+        var d = divs[i];
+        if (seen.has(d) || d.closest('[inert], [aria-hidden="true"]')) continue;
+        var txt = (d.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length === 0 || txt.length > 32) continue;
+        if (!/^(play\s*now|watch\s*now|play)$/i.test(txt)) continue;
+        if (window.getComputedStyle(d).cursor !== 'pointer') continue;
+        if (!isVisible(d, offscreenY)) continue;
+        if (d.parentElement && seen.has(d.parentElement)) continue;
+        seen.add(d);
+        out.unshift(d);
+      }
+    }
     return out;
   }
 
@@ -244,7 +263,10 @@
   // and shown in a fixed layer over the page (dulo.site's player dialog).
   function isFlixatHost() {
     var h = (location.hostname || '').toLowerCase();
-    return h === 'flixat9.org' || h.slice(-12) === '.flixat9.org';
+    return (
+      h === 'flixat9.org' || h.slice(-12) === '.flixat9.org' ||
+      h === 'take2flix.st' || h.slice(-13) === '.take2flix.st'
+    );
   }
 
   function isPlayerFrame(el) {
@@ -268,6 +290,37 @@
     return area > window.innerWidth * window.innerHeight * 0.2 ? best : null;
   }
 
+  // Minimalistic fullscreen TV cinema mode for embedded player iframes
+  // (e.g. take2flix.st / flixat9.org): once tv_frame_player.js reports a live
+  // <video> inside the iframe, expand it cleanly to 100vw x 100vh over a black
+  // backdrop so there is zero website chrome cluttering the TV screen.
+  var cinemaFrameEl = null;
+  var cinemaDismissed = false;
+
+  function enterFrameCinema(frame) {
+    if (!frame || cinemaDismissed) return;
+    if (cinemaFrameEl === frame && document.documentElement.classList.contains('dulo-tv-frame-cinema')) return;
+    exitFrameCinema(false);
+    cinemaFrameEl = frame;
+    frame.classList.add('dulo-tv-cinema-iframe');
+    document.documentElement.classList.add('dulo-tv-frame-cinema');
+    currentFocus = null;
+    currentVisualFocusEl = null;
+    ringSuppressed = true;
+    syncFocusRing();
+  }
+
+  function exitFrameCinema(markDismissed) {
+    if (cinemaFrameEl) {
+      cinemaFrameEl.classList.remove('dulo-tv-cinema-iframe');
+      cinemaFrameEl = null;
+    }
+    document.documentElement.classList.remove('dulo-tv-frame-cinema');
+    ringSuppressed = false;
+    if (markDismissed) cinemaDismissed = true;
+    syncFocusRing();
+  }
+
   // State reported by tv_frame_player.js from inside the player frame:
   // { hidden: its on-screen controls are hidden, mode: 'seek'|'controls' }.
   var frameState = null;
@@ -277,6 +330,15 @@
     if (!st) return;
     frameState = { hidden: !!st.hidden, mode: st.mode, at: Date.now() };
     frameStateSource = e.source;
+    if (isFlixatHost() && !cinemaDismissed) {
+      var frames = document.querySelectorAll('iframe');
+      for (var i = 0; i < frames.length; i++) {
+        if (frames[i].contentWindow === e.source && isPlayerFrame(frames[i])) {
+          enterFrameCinema(frames[i]);
+          break;
+        }
+      }
+    }
   });
 
   function frameStateFor(frame) {
@@ -286,8 +348,9 @@
   }
 
   // The frame actually drawn at the middle of the screen (dulo.site fixed modal),
-  // or an active player frame on flixat9.org that has reported a live <video>.
+  // or an active player frame on flixat9.org / take2flix.st that has reported a live <video>.
   function fullscreenPlayerFrame() {
+    if (cinemaFrameEl && document.body.contains(cinemaFrameEl)) return cinemaFrameEl;
     var vw = window.innerWidth, vh = window.innerHeight;
     var top = document.elementFromPoint(vw / 2, vh / 2);
     if (top && top.tagName === 'IFRAME' && isPlayerFrame(top)) {
@@ -677,6 +740,7 @@
     var active = currentFocus || document.activeElement;
     if (!active) return false;
     if (isEditable(active)) return false;
+    cinemaDismissed = false;
     log('enter activate "' + labelOf(active) + '"');
     active.click();
     return true;
@@ -753,6 +817,14 @@
     s.textContent =
       'a:focus, button:focus, [role="button"]:focus, [tabindex]:focus {' +
       'outline: none !important;' +
+      '}' +
+      'html.dulo-tv-frame-cinema, html.dulo-tv-frame-cinema body {' +
+      'overflow: hidden !important; background: #000 !important;' +
+      '}' +
+      'iframe.dulo-tv-cinema-iframe {' +
+      'position: fixed !important; inset: 0 !important; left: 0 !important; top: 0 !important;' +
+      'width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important;' +
+      'z-index: 2147483640 !important; border: 0 !important; background: #000 !important;' +
       '}';
     document.head.appendChild(s);
   }
@@ -966,6 +1038,11 @@
     var pst = frameStateFor(pframe);
     if (pst && !pst.hidden && pframe && pframe.contentWindow) {
       pframe.contentWindow.postMessage({ duloTvKey: 'back' }, '*');
+      return true;
+    }
+    if (cinemaFrameEl) {
+      exitFrameCinema(true);
+      setTimeout(initialFocus, 100);
       return true;
     }
     var dialog = findOpenPlayerDialog();
