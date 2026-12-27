@@ -365,6 +365,13 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
         }
     }
 
+    /** Same movie/show on flixat9.org; both sites use TMDB ids. */
+    private fun openOnFlixat9() {
+        val m = Regex("/(?:watch|title)/(movie|tv)/(\\d+)").find(Uri.parse(binding.webview.url ?: "").path.orEmpty())
+        val target = if (m != null) "https://flixat9.org/watch/${m.groupValues[1]}/${m.groupValues[2]}" else "https://flixat9.org/"
+        binding.webview.loadUrl(target)
+    }
+
     private fun showMainMenu() {
         AlertDialog.Builder(this)
             .setTitle("Dulo TV")
@@ -376,6 +383,7 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
                     "Audio track",
                     "Speed",
                     "Play on dulo.site",
+                    "Play on flixat9",
                 )
             ) { dialog, which ->
                 when (which) {
@@ -385,6 +393,7 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
                     3 -> withPlaybackState(::openAudioDialog)
                     4 -> withPlaybackState(::openSpeedDialog)
                     5 -> openOnDuloSite()
+                    6 -> openOnFlixat9()
                 }
                 dialog.dismiss()
             }

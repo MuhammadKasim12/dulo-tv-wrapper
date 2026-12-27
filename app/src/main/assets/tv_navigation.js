@@ -242,10 +242,16 @@
   // Only a real movie player counts: not a YouTube trailer (dulo.mov's home
   // hero plays one in the background - found live, it swallowed Left/Right),
   // and shown in a fixed layer over the page (dulo.site's player dialog).
+  function isFlixatHost() {
+    var h = (location.hostname || '').toLowerCase();
+    return h === 'flixat9.org' || h.slice(-12) === '.flixat9.org';
+  }
+
   function isPlayerFrame(el) {
     var r = el.getBoundingClientRect();
     if (r.width < 300 || r.height < 150) return false;
     if (/youtube(-nocookie)?\.com/.test(el.src || '')) return false;
+    if (isFlixatHost()) return true;
     for (var n = el; n && n !== document.documentElement; n = n.parentElement) {
       if (window.getComputedStyle(n).position === 'fixed') return true;
     }
@@ -262,14 +268,44 @@
     return area > window.innerWidth * window.innerHeight * 0.2 ? best : null;
   }
 
-  // The frame actually drawn at the middle of the screen - not just the
-  // biggest one (found live: dulo.site keeps a larger, hidden YouTube trailer
-  // frame around, which swallowed the relayed keys).
+  // State reported by tv_frame_player.js from inside the player frame:
+  // { hidden: its on-screen controls are hidden, mode: 'seek'|'controls' }.
+  var frameState = null;
+  var frameStateSource = null;
+  window.addEventListener('message', function (e) {
+    var st = e.data && e.data.duloTvFrameState;
+    if (!st) return;
+    frameState = { hidden: !!st.hidden, mode: st.mode, at: Date.now() };
+    frameStateSource = e.source;
+  });
+
+  function frameStateFor(frame) {
+    if (!frame || !frameState || Date.now() - frameState.at > 5000) return null;
+    if (frameStateSource && frame.contentWindow !== frameStateSource) return null;
+    return frameState;
+  }
+
+  // The frame actually drawn at the middle of the screen (dulo.site fixed modal),
+  // or an active player frame on flixat9.org that has reported a live <video>.
   function fullscreenPlayerFrame() {
-    var top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
-    if (!top || top.tagName !== 'IFRAME' || !isPlayerFrame(top)) return null;
-    var r = top.getBoundingClientRect();
-    return r.width * r.height > window.innerWidth * window.innerHeight * 0.6 ? top : null;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var top = document.elementFromPoint(vw / 2, vh / 2);
+    if (top && top.tagName === 'IFRAME' && isPlayerFrame(top)) {
+      var r = top.getBoundingClientRect();
+      if (r.width * r.height > vw * vh * 0.6) return top;
+      if (frameStateFor(top) && r.width * r.height > vw * vh * 0.25) return top;
+    }
+    if (isFlixatHost() && frameState && Date.now() - frameState.at <= 5000 && frameStateSource) {
+      var frames = document.querySelectorAll('iframe');
+      for (var i = 0; i < frames.length; i++) {
+        var f = frames[i];
+        if (f.contentWindow === frameStateSource && isPlayerFrame(f)) {
+          var fr = f.getBoundingClientRect();
+          if (fr.width * fr.height > vw * vh * 0.25 && fr.bottom > 0 && fr.top < vh) return f;
+        }
+      }
+    }
+    return null;
   }
 
   function prepareTabOrder(items) {
@@ -926,6 +962,12 @@
   }
 
   window.__duloTvHandleBack = function () {
+    var pframe = fullscreenPlayerFrame();
+    var pst = frameStateFor(pframe);
+    if (pst && !pst.hidden && pframe && pframe.contentWindow) {
+      pframe.contentWindow.postMessage({ duloTvKey: 'back' }, '*');
+      return true;
+    }
     var dialog = findOpenPlayerDialog();
     if (dialog) {
       var esc = new KeyboardEvent('keydown', {
@@ -958,11 +1000,13 @@
   window.__duloTvHandleKey = function (direction) {
     var dir = String(direction || '').toLowerCase();
 
-    // An embedded player filling the screen (e.g. dulo.site) gets Left/Right/Enter
-    // as a message (tv_frame_player.js seeks / plays / pauses inside the frame).
-    if (dir === 'left' || dir === 'right' || dir === 'enter' || dir === 'select') {
+    // An embedded player (dulo.site or flixat9.org) gets remote keys relayed
+    // to tv_frame_player.js for Dulo-style seek/play-pause/controls navigation.
+    if (dir === 'left' || dir === 'right' || dir === 'enter' || dir === 'select' ||
+        dir === 'up' || dir === 'down') {
       var frame = fullscreenPlayerFrame();
-      if (frame && frame.contentWindow) {
+      var vertical = dir === 'up' || dir === 'down';
+      if (frame && frame.contentWindow && (!vertical || frameStateFor(frame))) {
         frame.contentWindow.postMessage({ duloTvKey: dir === 'select' ? 'enter' : dir }, '*');
         return true;
       }
