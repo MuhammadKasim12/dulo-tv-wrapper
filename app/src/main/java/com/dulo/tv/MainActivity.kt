@@ -5,9 +5,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -679,6 +681,18 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
         binding.webview.evaluateJavascript(
             "window.__duloTvHandleKey && window.__duloTvHandleKey('$direction');"
         ) { result ->
+            // "tap:rx,ry" = user pressed Enter on a cross-origin player <iframe>:
+            // DOM .click() on an <iframe> is a no-op, so dispatch a real native
+            // touch tap at the iframe's center to click its embedded Play button.
+            if (result != null && result.startsWith("\"tap:")) {
+                val parts = result.trim('"').removePrefix("tap:").split(",")
+                val rx = parts.getOrNull(0)?.toFloatOrNull()
+                val ry = parts.getOrNull(1)?.toFloatOrNull()
+                if (rx != null && ry != null) {
+                    runOnUiThread { tapWebView(rx, ry) }
+                    return@evaluateJavascript
+                }
+            }
             // "native" = focus is on an embedded player frame: deliver the key to
             // the WebView itself so it reaches the frame's own key handling.
             if (result == "\"native\"" && event != null) {
@@ -688,6 +702,22 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
                 }
             }
         }
+    }
+
+    private fun tapWebView(rx: Float, ry: Float) {
+        val w = binding.webview.width
+        val h = binding.webview.height
+        if (w <= 0 || h <= 0) return
+        val x = (w * rx).coerceIn(1f, (w - 1).toFloat())
+        val y = (h * ry).coerceIn(1f, (h - 1).toFloat())
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0)
+        Log.d(TAG, "native tap webview at ($x, $y)")
+        binding.webview.dispatchTouchEvent(down)
+        binding.webview.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
     }
 
     private fun forwardMediaKeyToPage(keyCode: Int) {

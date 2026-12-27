@@ -27,6 +27,7 @@
   var currentFocus = null;
   var currentVisualFocusEl = null;
   var focusRingEl = null;
+  var lastUserFocusAt = 0;
 
   // A body-level, position:fixed overlay for the focus ring, positioned via
   // getBoundingClientRect() to match the real focused element - NOT styled
@@ -412,6 +413,7 @@
       } catch (e2) { /* ignore */ }
     }
     currentFocus = el;
+    if (reason && reason.indexOf('init') !== 0) lastUserFocusAt = Date.now();
     scrollFocusedIntoView(el);
     // Sync after scrollIntoView so the ring reflects the post-scroll
     // position, plus once more next frame in case the scroll (or the site's
@@ -741,6 +743,19 @@
     if (!active) return false;
     if (isEditable(active)) return false;
     cinemaDismissed = false;
+    if (active.tagName === 'IFRAME') {
+      if (frameStateFor(active) && active.contentWindow) {
+        log('enter relay to IFRAME');
+        if (isFlixatHost()) enterFrameCinema(active);
+        active.contentWindow.postMessage({ duloTvKey: 'enter' }, '*');
+        return true;
+      }
+      var r = active.getBoundingClientRect();
+      var rx = (r.left + r.width / 2) / Math.max(window.innerWidth, 1);
+      var ry = (r.top + r.height / 2) / Math.max(window.innerHeight, 1);
+      log('enter native-tap IFRAME ' + rx.toFixed(3) + ',' + ry.toFixed(3));
+      return 'tap:' + rx.toFixed(4) + ',' + ry.toFixed(4);
+    }
     log('enter activate "' + labelOf(active) + '"');
     active.click();
     return true;
@@ -1030,6 +1045,9 @@
   }
 
   function focusIsStale() {
+    if (Date.now() - lastUserFocusAt < 1500 && currentFocus && document.body.contains(currentFocus)) {
+      return false;
+    }
     return !currentFocus || !document.body.contains(currentFocus) || !isVisible(currentFocus);
   }
 
