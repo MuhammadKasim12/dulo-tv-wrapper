@@ -9,6 +9,7 @@ import android.util.Base64
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -22,8 +23,9 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /**
- * WebView wrapper for https://dulo.mov with TV navigation, playback helpers,
- * OpenSubtitles-style external subtitles, and in-page language/track selection.
+ * WebView wrapper for https://dulo.foo (formerly dulo.mov) with TV navigation,
+ * playback helpers, OpenSubtitles-style external subtitles, and in-page
+ * language/track selection.
  */
 class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
 
@@ -37,19 +39,16 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
 
     companion object {
         private const val TAG = "DuloTvNav"
-        private const val HOME_URL = "https://dulo.mov"
+        private const val HOME_URL = "https://dulo.foo"
 
         /**
          * tv_navigation.js (D-pad spatial focus) is injected on every host so the
-         * remote stays usable even if the user follows a link off dulo.mov. Only
-         * these hosts additionally get tv_playback.js: it auto-clicks anything
-         * that looks like a "prepare/tap to play" button, which is exactly what
-         * a third-party site's ad interstitials look like - so that side effect
-         * must not follow the user onto whatever a link points to.
-         * (tv_navigation.js's own auto-"See all" click is separately gated on
-         * this same allowlist at runtime, via isTrustedHost() in the script.)
+         * remote stays usable even if the user follows a link off Dulo. Only
+         * these hosts additionally get tv_playback.js and DuloTvBridge.
+         * (tv_navigation.js's own player sync and auto-"See all" click are
+         * separately gated on this same allowlist at runtime, via isTrustedHost().)
          */
-        private val TRUSTED_HOST_ALLOWLIST = setOf("dulo.mov")
+        private val TRUSTED_HOST_ALLOWLIST = setOf("dulo.foo", "dulo.mov")
 
         private val SPEED_OPTIONS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 
@@ -65,6 +64,14 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_BACK,
+        )
+
+        private val MEDIA_KEYS = setOf(
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
         )
     }
 
@@ -109,6 +116,8 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         webView.isFocusable = true
         webView.isFocusableInTouchMode = true
@@ -164,11 +173,11 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
         customViewCallback = null
     }
 
-    /** True once the WebView is showing dulo.mov's own home page (root path). */
+    /** True once the WebView is showing Dulo's own home page (root path). */
     private fun isOnHome(): Boolean {
         val url = binding.webview.url ?: return false
         val uri = Uri.parse(url)
-        val samehost = uri.host?.equals(Uri.parse(HOME_URL).host, ignoreCase = true) == true
+        val samehost = isTrustedHost(uri.host)
         val rootPath = uri.path?.trim('/').isNullOrEmpty()
         return samehost && rootPath
     }
@@ -248,6 +257,15 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
             // True Fullscreen-API video: no overlay UI of ours applies here at
             // all, hand everything to the native page.
             return super.dispatchKeyEvent(event)
+        }
+        // Fire TV remote hardware media buttons (Play/Pause, Rewind, Fast Forward):
+        // route directly into tv_playback.js so they stay in sync with Dulo's
+        // player controls instead of being swallowed or double-fired by WebView.
+        if (event.keyCode in MEDIA_KEYS) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                forwardMediaKeyToPage(event.keyCode)
+            }
+            return true
         }
         // D-pad always routes through our spatial-nav bridge below and we always
         // consume it (never fall through to super.dispatchKeyEvent for these
@@ -562,6 +580,23 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
             "window.__duloTvHandleKey && window.__duloTvHandleKey('$direction');",
             null
         )
+    }
+
+    private fun forwardMediaKeyToPage(keyCode: Int) {
+        val js = when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
+                "window.__duloTvTogglePlayPause && window.__duloTvTogglePlayPause();"
+            KeyEvent.KEYCODE_MEDIA_PLAY ->
+                "window.__duloTvSetPlaying && window.__duloTvSetPlaying(true);"
+            KeyEvent.KEYCODE_MEDIA_PAUSE ->
+                "window.__duloTvSetPlaying && window.__duloTvSetPlaying(false);"
+            KeyEvent.KEYCODE_MEDIA_REWIND ->
+                "window.__duloTvSeek && window.__duloTvSeek('left');"
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ->
+                "window.__duloTvSeek && window.__duloTvSeek('right');"
+            else -> return
+        }
+        binding.webview.evaluateJavascript(js, null)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

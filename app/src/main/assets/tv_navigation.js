@@ -23,7 +23,7 @@
 
   var SEE_ALL = /see\s*all|view\s*all|show\s*all|\bmore\b/i;
   var SKIP_LINK = /^skip\s*(to\s*)?(the\s*)?(main\s*)?(content|navigation|nav)\b/i;
-  var TRUSTED_HOSTS = ['dulo.mov'];
+  var TRUSTED_HOSTS = ['dulo.foo', 'dulo.mov'];
   var currentFocus = null;
   var currentVisualFocusEl = null;
   var focusRingEl = null;
@@ -149,10 +149,11 @@
 
   var NATURALLY_INTERACTIVE_TAGS = /^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/;
 
-  function collectFocusables() {
+  function collectFocusables(scopeRoot) {
+    var root = scopeRoot || (isTrustedHost() && hasVideo() ? findOpenPlayerDialog() : null) || document;
     var sel =
-      'a[href], button, [role="button"], [role="link"], input, select, textarea, [tabindex]';
-    var nodes = Array.prototype.slice.call(document.querySelectorAll(sel));
+      'a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="switch"], [role="tab"], input, select, textarea, [tabindex]';
+    var nodes = Array.prototype.slice.call(root.querySelectorAll(sel));
     var out = [];
     nodes.forEach(function (el) {
       if (el.disabled) return;
@@ -160,14 +161,13 @@
       if (!isVisible(el)) return;
       // tabIndex=-1 normally means "skip in spatial nav too" (e.g. our own
       // prepareTabOrder() stashes every other item's tabindex as -1 while one
-      // is focused) - but real form controls are routinely given tabIndex=-1
-      // by sites that manage focus programmatically (found live: dulo.mov's
-      // search <input> does this) while still being the exact thing the user
-      // needs to reach. Excluding it made moveFocus() unable to find the
-      // input in its own freshly-collected candidate list on the very next
-      // press, falling back to initialFocus() instead of moving - so Up/Down
-      // from the search bar looked like it did nothing at all.
-      if (el.tabIndex === -1 && !NATURALLY_INTERACTIVE_TAGS.test(el.tagName)) return;
+      // is focused) - but real form controls and ARIA menu/dialog items are
+      // routinely given tabIndex=-1 by sites that manage focus programmatically.
+      if (
+        el.tabIndex === -1 &&
+        !NATURALLY_INTERACTIVE_TAGS.test(el.tagName) &&
+        !el.getAttribute('role')
+      ) return;
       out.push(el);
     });
     return out;
@@ -537,111 +537,185 @@
     document.head.appendChild(s);
   }
 
-  // Dulo.mov's own player exposes browser-native concepts (Fullscreen,
-  // Picture-in-picture) that don't make sense inside an already-fullscreen TV
-  // app with no windowing - hide them. Verified via live DOM inspection
-  // (chrome://inspect) that these are the player's actual aria-labels, not a
-  // guess.
+  // Dulo's player exposes browser-native concepts (Full screen / Fullscreen,
+  // Picture in picture) that don't make sense inside an already-fullscreen TV
+  // app with no windowing - hide them. Note: dulo.foo uses "Full screen" (with
+  // a space) and natively uses object-contain / object-cover for its Fit picture
+  // vs Fill screen toggle, so we only override legacy object-fill classes.
   function injectDuloPlayerStyles() {
     if (document.getElementById('dulo-tv-player-style')) return;
     var s = document.createElement('style');
     s.id = 'dulo-tv-player-style';
     s.textContent =
-      'button[aria-label="Fullscreen"], button[aria-label="Picture in picture"] {' +
+      'button[aria-label="Fullscreen"], button[aria-label="Full screen"], button[aria-label="Picture in picture"] {' +
       'display: none !important;' +
       '}' +
-      // The player's own class sets object-fit: fill, which stretches the
-      // frame non-uniformly to fill a 16:9 box regardless of the source's
-      // real aspect ratio - confirmed live: a 3840x1588 (~2.42:1 cinemascope)
-      // source squeezed into a 960x540 (16:9) box, visibly distorting the
-      // picture. "contain" scales it uniformly and letterboxes instead,
-      // which is the correct behavior for wider-than-16:9 sources.
       'video.object-fill, video[class*="object-fill"] {' +
       'object-fit: contain !important;' +
       '}';
     document.head.appendChild(s);
   }
 
-  function isVideoPlayingNow() {
-    var v = document.querySelector('video');
-    return !!(v && !v.paused && !v.ended);
-  }
-
-  // Deliberately broader than isVideoPlayingNow(): Kodi-style seek/play-pause
-  // should engage whenever there's a video to control, paused or not (e.g.
-  // scrubbing while paused, or resuming with Enter) - only the auto-hide
-  // timer specifically cares about "is it actively playing right now".
   function hasVideo() {
     return !!document.querySelector('video');
   }
 
-  // The player's own controls overlay never auto-hides while playing (tested
-  // live: neither synthetic pointer activity nor releasing DOM focus made it
-  // hide, even after several seconds of true idle - it appears to have no
-  // built-in idle-hide at all). Drive it ourselves instead of guessing at
-  // whatever internal trigger it might be missing.
-  var OVERLAY_HIDE_DELAY = 4000;
-  var overlayHideTimer = null;
+  // Dulo's current player (.pl-root > .pl-stage > .pl-layer) manages its own
+  // native idle-hide (~5s without pointer activity, toggling .pl-root between
+  // cursor-default / cursor-none and removing .pl-layer). Rather than fighting
+  // it with inline opacity overrides, stay in sync with it: wake it via
+  // synthetic pointermove/mousemove events and clear our focus ring whenever
+  // Dulo hides its controls.
+  function findPlayerRoot() {
+    return (
+      document.querySelector('.pl-root, [role="application"][aria-label*="Video player" i]') ||
+      (document.querySelector('video') ? document.querySelector('video').parentElement : null)
+    );
+  }
+
+  function findOpenPlayerDialog() {
+    var dialogs = document.querySelectorAll(
+      '[role="dialog"], [aria-modal="true"], .pl-sheet, .player-settings'
+    );
+    for (var i = dialogs.length - 1; i >= 0; i--) {
+      if (isVisible(dialogs[i])) return dialogs[i];
+    }
+    return null;
+  }
 
   function findPlayerControlsOverlay() {
+    var layer = document.querySelector('.pl-root .pl-layer, .pl-stage .pl-layer');
+    if (layer) return layer;
     var anchor = document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
-    return anchor ? anchor.closest('[class*="transition-opacity"]') : null;
+    if (!anchor) return null;
+    return (
+      anchor.closest('.pl-layer') ||
+      anchor.closest('[class*="transition-opacity"]') ||
+      anchor.closest('.pl-root') ||
+      anchor.parentElement
+    );
   }
 
-  function showPlayerControlsOverlay() {
+  function arePlayerControlsVisible() {
+    if (findOpenPlayerDialog()) return true;
+    var root = findPlayerRoot();
+    if (root && root.classList && root.classList.contains('cursor-none')) {
+      return false;
+    }
+    var anchor = document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
+    if (anchor) return isVisible(anchor);
+    var overlay = findPlayerControlsOverlay();
+    return !!(overlay && isVisible(overlay));
+  }
+
+  var wakeToggle = 0;
+  function wakePlayerControls() {
+    var target =
+      document.querySelector('.pl-stage') ||
+      findPlayerRoot() ||
+      document.querySelector('video');
+    if (!target) return;
+    var r = target.getBoundingClientRect();
+    wakeToggle = (wakeToggle + 1) % 2;
+    var cx = Math.round(r.left + r.width / 2) + (wakeToggle ? 2 : -2);
+    var cy = Math.round(r.top + r.height / 2) + (wakeToggle ? 2 : -2);
+    try {
+      if (typeof PointerEvent === 'function') {
+        target.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          clientX: cx,
+          clientY: cy,
+          pointerType: 'mouse',
+        }));
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      target.dispatchEvent(new MouseEvent('mousemove', {
+        bubbles: true,
+        cancelable: true,
+        clientX: cx,
+        clientY: cy,
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  window.__duloTvWakePlayerControls = wakePlayerControls;
+
+  function clearFocusRing() {
+    var overlay = findPlayerControlsOverlay();
+    if (
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      (!overlay || overlay.contains(document.activeElement))
+    ) {
+      try { document.activeElement.blur(); } catch (e) { /* ignore */ }
+    }
+    currentFocus = null;
+    currentVisualFocusEl = null;
+    syncFocusRing();
+  }
+
+  function focusPlayerControls() {
+    var dialog = findOpenPlayerDialog();
+    if (dialog) {
+      var dItems = collectFocusables(dialog);
+      if (dItems.length) {
+        setFocus(dItems[0], 'player-dialog');
+        return true;
+      }
+    }
+    var playBtn = document.querySelector(
+      '.pl-root button[aria-label="Pause"], .pl-root button[aria-label="Play"], button[aria-label="Pause"], button[aria-label="Play"]'
+    );
+    if (playBtn && isVisible(playBtn)) {
+      setFocus(playBtn, 'player-controls');
+      return true;
+    }
     var overlay = findPlayerControlsOverlay();
     if (overlay) {
-      overlay.style.opacity = '';
-      overlay.style.pointerEvents = '';
+      var items = collectFocusables(overlay);
+      if (items.length) {
+        setFocus(items[0], 'player-controls');
+        return true;
+      }
     }
-    schedulePlayerControlsHide();
+    return false;
   }
 
-  function hidePlayerControlsOverlay() {
-    if (!isVideoPlayingNow()) return; // only auto-hide while actually playing
-    var overlay = findPlayerControlsOverlay();
-    if (!overlay) return;
-    // NOTE: deliberately does NOT skip hiding when focus is inside the
-    // overlay. Our own spatial nav always keeps *something* focused, and
-    // that's very often a button inside this exact overlay - a "don't hide
-    // while focus is inside" guard here would never let the hide fire at
-    // all (confirmed live: it didn't), since focus never leaves on its own
-    // during video playback. Blur first so a later Enter-on-stale-focus
-    // doesn't silently activate a now-invisible button.
-    if (overlay.contains(document.activeElement)) {
-      document.activeElement.blur();
+  function syncWithDuloPlayerControls() {
+    if (!isTrustedHost() || !hasVideo()) return;
+    var dialog = findOpenPlayerDialog();
+    if (dialog) {
+      if (!currentFocus || !dialog.contains(currentFocus) || !isVisible(currentFocus)) {
+        var dItems = collectFocusables(dialog);
+        if (dItems.length) setFocus(dItems[0], 'dialog-open');
+      }
+      return;
     }
-    // Also drop our own focus tracking, not just DOM focus: otherwise
-    // isBrowsingControls() below would keep reporting "browsing" (based on
-    // currentFocus, not document.activeElement) even after the overlay is
-    // hidden, wrongly keeping Left/Right/Enter in button-navigation mode
-    // instead of falling back to direct seek/play-pause.
-    if (overlay.contains(currentFocus)) currentFocus = null;
-    // currentVisualFocusEl drives the fixed ring overlay independently of
-    // currentFocus/DOM focus - clearing only currentFocus above left the
-    // ring rendered at the last-focused button's on-screen position even
-    // after that button went invisible (opacity: 0 doesn't remove it from
-    // the DOM or collapse its rect), showing as a stray empty rectangle
-    // that outlived the controls it was supposed to be highlighting.
-    if (overlay.contains(currentVisualFocusEl)) {
-      currentVisualFocusEl = null;
-      syncFocusRing();
+    if (!arePlayerControlsVisible()) {
+      if (currentFocus || currentVisualFocusEl) {
+        clearFocusRing();
+      }
+      return;
     }
-    overlay.style.opacity = '0';
-    overlay.style.pointerEvents = 'none';
+    if (currentFocus && (!document.body.contains(currentFocus) || !isVisible(currentFocus))) {
+      clearFocusRing();
+    }
   }
 
-  function schedulePlayerControlsHide() {
-    clearTimeout(overlayHideTimer);
-    overlayHideTimer = setTimeout(hidePlayerControlsOverlay, OVERLAY_HIDE_DELAY);
-  }
-
-  // True once the user has explicitly moved focus onto a button inside the
-  // controls overlay (via Up/Down) - only then do Left/Right/Enter mean
-  // "navigate/activate that button row" instead of "seek/toggle play".
+  // True once the user has explicitly moved focus onto a button inside Dulo's
+  // player controls (via Up/Down) while the controls are visible.
   function isBrowsingControls() {
+    if (!arePlayerControlsVisible()) return false;
     var overlay = findPlayerControlsOverlay();
-    return !!(overlay && currentFocus && document.body.contains(currentFocus) && overlay.contains(currentFocus));
+    return !!(
+      overlay &&
+      currentFocus &&
+      document.body.contains(currentFocus) &&
+      isVisible(currentFocus) &&
+      overlay.contains(currentFocus)
+    );
   }
 
   function focusIsStale() {
@@ -649,77 +723,86 @@
   }
 
   // Called from MainActivity's onKeyDown BEFORE any WebView-history/Home
-  // navigation, so a "layer" the page itself opened (dulo.mov's own
-  // Subtitles/Settings panel, e.g.) gets closed in place instead of Back
-  // falling straight through to goBack()/goHome() and landing on an
-  // unrelated screen while the video was still playing underneath.
+  // navigation, so an open Dulo player dialog (Source, Audio & subtitles,
+  // Playback speed, Playback settings) or control-browsing mode gets dismissed
+  // in place instead of navigating away from the playing video.
   window.__duloTvHandleBack = function () {
-    // dulo.mov's markup (aria-labels, focus-visible rings, Tailwind utility
-    // classes) matches the conventions of modern accessible component
-    // libraries (Radix UI / Headless UI / shadcn-style), which universally
-    // close an open dialog/menu on Escape - dispatching one closes whatever
-    // panel is open without us needing to know its specific markup or add a
-    // new special case per panel.
-    var hasDialog = document.querySelector('[role="dialog"], [aria-modal="true"]') !== null;
-    if (hasDialog) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    var dialog = findOpenPlayerDialog();
+    if (dialog) {
+      var esc = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true,
+      });
+      (document.activeElement || dialog).dispatchEvent(esc);
+      document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true,
+      }));
+      setTimeout(syncWithDuloPlayerControls, 80);
       return true;
     }
-    // Not a real "screen" to navigate away from either - just step back out
-    // of button-browsing mode on the player controls (see
-    // __duloTvHandleKey below) to plain seek mode.
     if (isTrustedHost() && isBrowsingControls()) {
-      if (document.activeElement) document.activeElement.blur();
-      currentFocus = null;
+      clearFocusRing();
       return true;
     }
     return false;
   };
 
-  // Kodi-style playback controls with two modes, distinguished by whether
-  // focus is currently sitting on a button inside the controls overlay:
-  //
-  //  - Default ("seek mode"): Left/Right directly seek and Enter directly
-  //    toggles play/pause (via tv_playback.js against video.currentTime/
-  //    play()/pause(), not dulo.mov's own key handling - found live to be
-  //    unreliable, e.g. a "Left" press was observed increasing currentTime
-  //    instead of decreasing it, and letting these fall through to Android's
-  //    default key handling let the OS intercept them as media-session keys).
-  //  - "Browsing" (entered via Up/Down, which moves focus onto a button):
-  //    Left/Right/Enter fall through to normal spatial nav instead, so the
-  //    user can reach and activate Rewind/Forward/Mute/Subtitles/etc.
-  //    buttons directly - this is what a global always-seek policy would
-  //    otherwise make unreachable.
-  //
-  // Losing focus (idle-hide, or anything that clears currentFocus) drops
-  // back to seek mode automatically.
-  //
-  // Deliberately does NOT skip handling when document.activeElement is
-  // editable (an <input>, e.g.). That guard used to make sense: it let
-  // Left/Right/Enter fall through to the WebView's native handling so a
-  // focused text field's own cursor movement/typing worked normally.
-  // MainActivity no longer has any such native fallback for D-pad keys at
-  // all (see dispatchKeyEvent), so with the guard in place, D-pad became a
-  // complete dead end the instant a text field gained focus: Up/Down/Enter
-  // all silently no-op'd here with no way to navigate off the field or
-  // confirm anything (found live: this is exactly what made dulo.mov's
-  // search box impossible to escape or use with its own on-screen
-  // keyboard). Real typing still works fine via a real keyboard/IME, since
-  // plain character keys were never part of DPAD_KEYS in Kotlin to begin
-  // with and always reach the page directly.
+  // Player-synced playback controls:
+  //  - If a Dulo player dialog (Source, Audio/Subtitles, Speed, Settings) is
+  //    open: D-pad navigates and activates items strictly inside the dialog.
+  //  - Default ("seek mode", no control focused): Left/Right directly seek and
+  //    Enter toggles play/pause while waking Dulo's own HUD; Up/Down wakes
+  //    Dulo's controls and focuses the Play/Pause button to enter browsing mode.
+  //  - "Browsing" (focus inside Dulo's visible controls): Up/Down/Left/Right
+  //    move across Dulo's buttons (except Left/Right on the Seek slider still
+  //    seeks) and Enter clicks the focused Dulo control.
+  //  - When Dulo's native auto-hide hides the controls, our focus ring clears
+  //    in sync and returns to seek mode automatically.
   window.__duloTvHandleKey = function (direction) {
     var dir = String(direction || '').toLowerCase();
 
     if (isTrustedHost() && hasVideo()) {
-      var overlay = findPlayerControlsOverlay();
-      if (overlay && overlay.style.opacity === '0') {
-        // Controls are currently auto-hidden: this press just reveals them
-        // (matching normal player behavior) rather than also acting on
-        // elements that were invisible a moment ago.
-        showPlayerControlsOverlay();
+      wakePlayerControls();
+
+      var dialog = findOpenPlayerDialog();
+      if (dialog) {
+        if (!currentFocus || !dialog.contains(currentFocus) || !isVisible(currentFocus)) {
+          var dItems = collectFocusables(dialog);
+          if (dItems.length) {
+            setFocus(dItems[0], 'dialog-focus');
+            if (dir !== 'enter' && dir !== 'select') return true;
+          }
+        }
+        if (dir === 'enter' || dir === 'select') return handleEnter();
+        if (dir === 'left' || dir === 'right' || dir === 'up' || dir === 'down') {
+          return moveFocus(dir);
+        }
+        return false;
+      }
+
+      var controlsVisible = arePlayerControlsVisible();
+      if (!controlsVisible) {
+        if ((dir === 'left' || dir === 'right') && window.__duloTvSeek) {
+          return window.__duloTvSeek(dir);
+        }
+        if ((dir === 'enter' || dir === 'select') && window.__duloTvTogglePlayPause) {
+          return window.__duloTvTogglePlayPause();
+        }
+        if (dir === 'up' || dir === 'down') {
+          setTimeout(focusPlayerControls, 80);
+          return true;
+        }
         return true;
       }
-      showPlayerControlsOverlay(); // already visible: reset the idle-hide timer
 
       if (!isBrowsingControls()) {
         if ((dir === 'left' || dir === 'right') && window.__duloTvSeek) {
@@ -728,11 +811,19 @@
         if ((dir === 'enter' || dir === 'select') && window.__duloTvTogglePlayPause) {
           return window.__duloTvTogglePlayPause();
         }
-        // up/down fall through to moveFocus below, which naturally enters
-        // "browsing" mode by landing focus on a button in the row.
+        if (dir === 'up' || dir === 'down') {
+          return focusPlayerControls();
+        }
+      } else if (
+        currentFocus &&
+        currentFocus.getAttribute('role') === 'slider' &&
+        (dir === 'left' || dir === 'right') &&
+        window.__duloTvSeek
+      ) {
+        return window.__duloTvSeek(dir);
       }
-      // else: browsing controls - fall through to normal handling below so
-      // Left/Right/Enter move between/activate buttons instead.
+      // else: browsing visible Dulo controls - fall through to normal spatial
+      // nav below so Up/Down/Left/Right/Enter move between and click them.
     }
 
     if (dir === 'enter' || dir === 'select') return handleEnter();
@@ -742,13 +833,13 @@
     return false;
   };
 
-  // force=true re-picks initial focus even if the current focus is still
-  // valid - used after a same-page section change (e.g. jumping to Stream
-  // Aggregators) so focus actually follows the content into view instead of
-  // staying wherever it happened to be before the jump.
   window.__duloTvNavRefresh = function (force) {
     log('refresh href=' + location.href + ' force=' + !!force);
     setTimeout(function () {
+      if (isTrustedHost() && hasVideo()) {
+        syncWithDuloPlayerControls();
+        return;
+      }
       if (force || focusIsStale()) initialFocus();
     }, 300);
   };
@@ -767,8 +858,7 @@
     if (!dir) return;
     e.preventDefault();
     e.stopPropagation();
-    if (dir === 'enter') handleEnter();
-    else moveFocus(dir);
+    window.__duloTvHandleKey(dir);
   }
 
   if (!firstInstall) {
@@ -787,39 +877,58 @@
 
   if (isTrustedHost()) {
     injectDuloPlayerStyles();
-    // Capture-phase 'play' fires for any <video> as soon as playback starts
-    // (including on resume after a pause) - (re)arm the idle-hide timer then.
-    document.addEventListener(
-      'play',
-      function (e) {
-        if (e.target && e.target.tagName === 'VIDEO') showPlayerControlsOverlay();
-      },
-      true
-    );
   }
 
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
-    setTimeout(initialFocus, 400);
+    setTimeout(function () {
+      if (isTrustedHost() && hasVideo()) syncWithDuloPlayerControls();
+      else initialFocus();
+    }, 400);
   } else {
     document.addEventListener('DOMContentLoaded', function () {
-      setTimeout(initialFocus, 400);
+      setTimeout(function () {
+        if (isTrustedHost() && hasVideo()) syncWithDuloPlayerControls();
+        else initialFocus();
+      }, 400);
     });
   }
 
   window.addEventListener('load', function () {
-    setTimeout(initialFocus, 600);
+    setTimeout(function () {
+      if (isTrustedHost() && hasVideo()) syncWithDuloPlayerControls();
+      else initialFocus();
+    }, 600);
   });
 
   // Re-focus automatically if an SPA route change removes/hides whatever was
-  // focused - a plain validity check, not a forced jump, so ordinary content
-  // updates elsewhere on the page don't yank focus around.
+  // focused on browse pages, and keep our focus ring strictly in sync with
+  // Dulo's native controls visibility / dialogs on watch pages.
   var debounce;
+  var playerSyncRaf = null;
   new MutationObserver(function () {
+    if (isTrustedHost() && hasVideo()) {
+      if (!playerSyncRaf) {
+        playerSyncRaf = requestAnimationFrame(function () {
+          playerSyncRaf = null;
+          syncWithDuloPlayerControls();
+        });
+      }
+      return;
+    }
     clearTimeout(debounce);
     debounce = setTimeout(function () {
+      if (isTrustedHost() && hasVideo()) {
+        syncWithDuloPlayerControls();
+        return;
+      }
       if (focusIsStale()) initialFocus();
     }, 500);
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['class'],
+  });
 
   log('spatial tv_navigation ready');
 })();
