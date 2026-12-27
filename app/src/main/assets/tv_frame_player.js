@@ -21,11 +21,19 @@
   window.__duloTvFramePlayer = true;
 
   (function () {
-    var st = document.createElement('style');
-    st.textContent =
-      'html,body{margin:0!important;background:#000!important;overflow:hidden!important;height:100%!important}' +
-      'video{object-fit:contain!important;background:#000!important}';
-    (document.head || document.documentElement).appendChild(st);
+    function injectBaseStyle() {
+      var p = document.head || document.documentElement;
+      if (!p) { setTimeout(injectBaseStyle, 25); return; }
+      if (document.getElementById('dulo-frame-base-style')) return;
+      var st = document.createElement('style');
+      st.id = 'dulo-frame-base-style';
+      st.textContent =
+        'html,body{margin:0!important;background:#000!important;overflow:hidden!important;height:100%!important}' +
+        'video{object-fit:contain!important;background:transparent!important;filter:none!important;-webkit-filter:none!important}';
+      p.appendChild(st);
+    }
+    injectBaseStyle();
+    document.addEventListener('DOMContentLoaded', injectBaseStyle);
   })();
 
   var STEPS = [10, 10, 20, 30, 60];   // seconds per press; grows on quick repeats
@@ -256,7 +264,7 @@
   function report() {
     if (!video()) return;       // no player yet: stay silent so the page keeps Up/Down
     try {
-      window.parent.postMessage({ duloTvFrameState: { hidden: uiHidden, mode: mode } }, '*');
+      (window.top || window.parent).postMessage({ duloTvFrameState: { hidden: uiHidden, mode: mode } }, '*');
     } catch (e) { /* ignore */ }
   }
 
@@ -324,21 +332,37 @@
     if (handleKey(k)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  // Remote keys relayed by the app's page script (tv_navigation.js) - only
-  // from our direct parent page, never from other frames.
+  function forwardToChildren(msg) {
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) {
+      try {
+        if (frames[i].contentWindow) frames[i].contentWindow.postMessage(msg, '*');
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  // Remote keys relayed by the app's page script (tv_navigation.js) or an
+  // outer wrapper iframe (for multi-level embeds like vidsrc.mov -> vidsrc.sh).
   window.addEventListener('message', function (e) {
     var k = e.data && e.data.duloTvKey;
-    if (!k || e.source !== window.parent) return;
-    handleKey(k === 'select' ? 'enter' : k);
+    if (!k || (e.source !== window.parent && e.source !== window.top)) return;
+    if (video()) {
+      handleKey(k === 'select' ? 'enter' : k);
+    } else {
+      forwardToChildren({ duloTvKey: k });
+    }
   });
 
   // Playback speed from the app's menu (relayed the same way).
   window.addEventListener('message', function (e) {
     var rate = e.data && e.data.duloTvRate;
-    if (!rate || e.source !== window.parent) return;
+    if (!rate || (e.source !== window.parent && e.source !== window.top)) return;
     wantRate = rate;
     var v = video();
-    if (!v) return;
+    if (!v) {
+      forwardToChildren({ duloTvRate: rate });
+      return;
+    }
     v.playbackRate = rate;
     showOsd(v, rate === 1 ? 'Normal speed' : rate + 'x');
   });

@@ -133,9 +133,16 @@ class MainActivity : Activity(), DuloTvJsBridge.PlaybackListener {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(
                 webView,
-                "(function(){var s=document.createElement('style');" +
-                    "s.textContent='video{filter:none !important}';" +
-                    "(document.head||document.documentElement).appendChild(s);})();",
+                "(function(){function add(){" +
+                    "var p=document.head||document.documentElement;" +
+                    "if(!p){setTimeout(add,20);return;}" +
+                    "if(document.getElementById('dulo-no-filter'))return;" +
+                    "var s=document.createElement('style');s.id='dulo-no-filter';" +
+                    "s.textContent='video{filter:none !important;-webkit-filter:none !important;" +
+                    "backdrop-filter:none !important;-webkit-backdrop-filter:none !important;" +
+                    "background:transparent !important;}';" +
+                    "p.appendChild(s);}" +
+                    "add();document.addEventListener('DOMContentLoaded',add);})();",
                 setOf("*")
             )
             // Dulo-style seek/play-pause/OSD inside embedded player frames.

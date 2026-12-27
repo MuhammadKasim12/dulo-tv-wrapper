@@ -337,19 +337,18 @@
     frameState = { hidden: !!st.hidden, mode: st.mode, at: Date.now() };
     frameStateSource = e.source;
     if (isFlixatHost() && !cinemaDismissed) {
-      var frames = document.querySelectorAll('iframe');
+      var frames = Array.prototype.slice.call(document.querySelectorAll('iframe')).filter(isPlayerFrame);
+      var match = null;
       for (var i = 0; i < frames.length; i++) {
-        if (frames[i].contentWindow === e.source && isPlayerFrame(frames[i])) {
-          enterFrameCinema(frames[i]);
-          break;
-        }
+        if (frames[i].contentWindow === e.source) { match = frames[i]; break; }
       }
+      if (!match) match = biggestPlayerFrame(frames);
+      if (match) enterFrameCinema(match);
     }
   });
 
   function frameStateFor(frame) {
     if (!frame || !frameState || Date.now() - frameState.at > 5000) return null;
-    if (frameStateSource && frame.contentWindow !== frameStateSource) return null;
     return frameState;
   }
 

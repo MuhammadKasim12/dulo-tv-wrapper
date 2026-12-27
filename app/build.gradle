@@ -9,8 +9,8 @@ android {
         applicationId "com.dulo.tv"
         minSdk 21
         targetSdk 34
-        versionCode 26
-        versionName "1.4.5"
+        versionCode 27
+        versionName "1.4.6"
     }
 
     buildTypes {
